@@ -1,5 +1,5 @@
 import { dietOf } from './types.js'
-import Anthropic from '@anthropic-ai/sdk'
+import type AnthropicSdk from '@anthropic-ai/sdk'
 import { AiError } from './ai-error.js'
 export { AiError } from './ai-error.js'
 import { createOpenAI } from './openai.js'
@@ -147,15 +147,22 @@ Known standard dishes (key: label): ${DISH_TABLE.map((d) => `${d.key}: ${d.label
 const MENU_SYSTEM = menuSystem(false)
 const LEAN_MENU_SYSTEM = menuSystem(true)
 
-let client: Anthropic | null = null
+/**
+ * The SDK is loaded by the first call that needs it. Production answers with
+ * OpenAI and most requests ask no model at all, so evaluating it with the Worker
+ * would only slow every cold start.
+ */
+let Sdk: typeof AnthropicSdk | undefined
+let client: AnthropicSdk | null = null
 let baseURL: string | undefined
 /** Local benchmarks point the SDK at scripts/mock-anthropic.mjs (ANTHROPIC_BASE_URL); unset in production. */
 export function setAiBaseUrl(url: string | undefined): void {
   if (url !== baseURL) { baseURL = url; client = null }
 }
-function getClient(apiKey: string | undefined): Anthropic {
+async function getClient(apiKey: string | undefined): Promise<AnthropicSdk> {
   if (!apiKey) throw new AiError('The AI key is not configured on the server (ANTHROPIC_API_KEY in .dev.vars).', 503, 'no_key')
-  client ??= new Anthropic({ apiKey, maxRetries: 1, timeout: 90_000, ...(baseURL ? { baseURL } : {}) })
+  Sdk ??= (await import('@anthropic-ai/sdk')).default
+  client ??= new Sdk({ apiKey, maxRetries: 1, timeout: 90_000, ...(baseURL ? { baseURL } : {}) })
   return client
 }
 
@@ -165,15 +172,15 @@ function getClient(apiKey: string | undefined): Anthropic {
  * Such a request is sent again in the proven shape instead of failing the scan.
  */
 const turnedDown = (err: unknown): boolean =>
-  err instanceof Anthropic.BadRequestError || err instanceof Anthropic.NotFoundError || err instanceof Anthropic.PermissionDeniedError
+  !!Sdk && (err instanceof Sdk.BadRequestError || err instanceof Sdk.NotFoundError || err instanceof Sdk.PermissionDeniedError)
 
 function mapError(err: unknown): AiError {
   if (err instanceof AiError) return err
-  if (err instanceof Anthropic.AuthenticationError) return new AiError('The AI key was rejected. Check ANTHROPIC_API_KEY in .dev.vars.', 502, 'auth')
-  if (err instanceof Anthropic.RateLimitError) return new AiError('The AI service is busy right now. Try again in a moment.', 503, 'rate_limited')
+  if (Sdk && err instanceof Sdk.AuthenticationError) return new AiError('The AI key was rejected. Check ANTHROPIC_API_KEY in .dev.vars.', 502, 'auth')
+  if (Sdk && err instanceof Sdk.RateLimitError) return new AiError('The AI service is busy right now. Try again in a moment.', 503, 'rate_limited')
   if (turnedDown(err)) return new AiError(`The AI service refused the request: ${(err as Error).message}`, 502, 'bad_request')
-  if (err instanceof Anthropic.APIConnectionError) return new AiError('Could not reach the AI service. Check the internet connection.', 504, 'connection')
-  if (err instanceof Anthropic.APIError) return new AiError(`AI service error (${err.status ?? 'unknown'}).`, 502, 'api')
+  if (Sdk && err instanceof Sdk.APIConnectionError) return new AiError('Could not reach the AI service. Check the internet connection.', 504, 'connection')
+  if (Sdk && err instanceof Sdk.APIError) return new AiError(`AI service error (${err.status ?? 'unknown'}).`, 502, 'api')
   return new AiError('Unexpected error while reading the menu.', 500, 'unknown')
 }
 
@@ -187,7 +194,7 @@ export function textOf(msg: { content: Array<{ type: string; text?: string }>; s
 
 export async function create(ai: Ai, params: Record<string, unknown>) {
   if (ai.provider === 'openai') return createOpenAI(ai.apiKey, params)
-  const c = getClient(ai.apiKey)
+  const c = await getClient(ai.apiKey)
   try {
     return (await c.beta.messages.create({
       ...(params as object), betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
@@ -270,7 +277,7 @@ export async function readMenuStream(
     read.dishes.forEach((dish, index) => onDish(dish, index, read))
     return read
   }
-  const c = getClient(ai.apiKey)
+  const c = await getClient(ai.apiKey)
   const parser = new DishStream()
   let stopReason: string | null = null
   let res: Response

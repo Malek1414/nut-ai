@@ -1,5 +1,5 @@
 import { aiSettings, type AiEnv } from './ai-config.js'
-import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type RegistrationResponseJSON } from '@simplewebauthn/server'
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server'
 import type { D1Like } from './d1-adapter.js'
 import { create, textOf, setAiBaseUrl } from './anthropic.js'
 import { thinkingFor } from './models.js'
@@ -25,6 +25,9 @@ export function ensureAccounts(db: D1Like) {
   schemas.set(db, ready)
   return ready
 }
+
+/** Only the two passkey routes need it, and its certificate tables are slow to set up: not at every cold start. */
+const webauthn = () => import('@simplewebauthn/server')
 
 const DAY = 86_400_000
 const SESSION_AGE = 30 * DAY
@@ -269,6 +272,7 @@ export async function handleAccount(req: Request, env: Env, url: URL, ensureComm
   }
   if (path === 'passkey/options') {
     if (purpose === 'signup' && account) return fail('That username is taken.', 409)
+    const { generateAuthenticationOptions, generateRegistrationOptions } = await webauthn()
     const options = purpose === 'signup'
       ? await generateRegistrationOptions({ rpName: 'PlatePal', rpID: origin.hostname, userName: username, attestationType: 'none', authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, supportedAlgorithmIDs: [-7, -257] })
       : await generateAuthenticationOptions({ rpID: origin.hostname, userVerification: 'required' })
@@ -284,7 +288,7 @@ export async function handleAccount(req: Request, env: Env, url: URL, ensureComm
   try {
     if (purpose === 'signup') {
       if (account) return fail('That username is taken.', 409)
-      const checked = await verifyRegistrationResponse({ ...opts, response: body['credential'] as RegistrationResponseJSON })
+      const checked = await (await webauthn()).verifyRegistrationResponse({ ...opts, response: body['credential'] as RegistrationResponseJSON })
       if (!checked.verified || !checked.registrationInfo) return fail('That passkey did not work.', 401)
       const c = checked.registrationInfo.credential, id = actorId()
       await db.batch([
@@ -296,7 +300,7 @@ export async function handleAccount(req: Request, env: Env, url: URL, ensureComm
     const response = body['credential'] as AuthenticationResponseJSON | undefined
     const key = account && typeof response?.id === 'string' && response.id.length < 1400 && await db.prepare('SELECT id, public_key, counter FROM pp_passkeys WHERE id=? AND account=?').bind(response.id, account.id).first<{ id: string; public_key: string; counter: number }>()
     if (!key || !response || !account) return fail('No matching passkey. Check your username.', 401)
-    const checked = await verifyAuthenticationResponse({ ...opts, response, credential: { id: key.id, publicKey: un64(key.public_key), counter: key.counter } })
+    const checked = await (await webauthn()).verifyAuthenticationResponse({ ...opts, response, credential: { id: key.id, publicKey: un64(key.public_key), counter: key.counter } })
     if (!checked.verified) return fail('That passkey did not work.', 401)
     const counter = await db.prepare('UPDATE pp_passkeys SET counter=? WHERE id=? AND counter=?').bind(checked.authenticationInfo.newCounter, key.id, key.counter).run()
     if (!counter.meta.changes) return fail('Start again to use your passkey.', 409)
