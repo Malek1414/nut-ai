@@ -147,12 +147,14 @@ const ar: Copy = {
 
 export const GROUP_COPY: Record<Lang, Copy> = { English: en, German: de, Spanish: es, French: fr, Italian: it, Portuguese: pt, Turkish: tr, Polish: pl, Dutch: nl, Arabic: ar }
 
-const NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+// Made at the first number: building it loads the locale data, too slow for every cold start.
+let numbers: Intl.NumberFormat | undefined
+const formatNumber = (n: number) => (numbers ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })).format(n)
 
 /** A fixed sentence of this module in the person's language (English when we do not talk theirs). */
 export function gsay(lang: unknown, key: GroupCopyKey, vars: Record<string, string | number> = {}): string {
   return GROUP_COPY[toLang(lang) ?? DEFAULT_LANGUAGE][key].replace(/\{(\w+)\}/g, (_m, name: string) => {
     const v = vars[name]
-    return typeof v === 'number' ? NUMBER.format(v) : v ?? ''
+    return typeof v === 'number' ? formatNumber(v) : v ?? ''
   })
 }

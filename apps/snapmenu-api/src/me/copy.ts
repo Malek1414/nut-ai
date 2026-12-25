@@ -132,13 +132,15 @@ export const ME_COPY: Record<Lang, Table> = {
 }
 
 // The same grouping the screen uses for its own numbers.
-const NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+// Made at the first number: building it loads the locale data, too slow for every cold start.
+let numbers: Intl.NumberFormat | undefined
+const formatNumber = (n: number) => (numbers ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })).format(n)
 
 /** A fixed "Me" sentence in the person's language (English when we do not talk theirs). */
 export function sayMe(lang: unknown, key: MeKey, vars: Record<string, string | number> = {}): string {
   const table = ME_COPY[toLang(lang) ?? DEFAULT_LANGUAGE]
   return table[key].replace(/\{(\w+)\}/g, (_m, name: string) => {
     const v = vars[name]
-    return typeof v === 'number' ? NUMBER.format(v) : v ?? ''
+    return typeof v === 'number' ? formatNumber(v) : v ?? ''
   })
 }

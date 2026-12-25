@@ -183,7 +183,9 @@ export function noAmounts(text: unknown): string {
 // ---------- Fixed sentences ----------
 
 // The same grouping the screen uses for its own numbers (apps/snapmenu-web/src/lib/format.ts).
-const NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+// Made at the first number: building it loads the locale data, too slow for every cold start.
+let numbers: Intl.NumberFormat | undefined
+const formatNumber = (n: number) => (numbers ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })).format(n)
 
 /**
  * A fixed sentence in the person's language (English when we do not talk theirs).
@@ -194,7 +196,7 @@ export function say(lang: unknown, key: CopyKey, vars: Record<string, string | n
   const table = COPY[toLang(lang) ?? DEFAULT_LANGUAGE]
   return table[key].replace(/\{(\w+)\}/g, (_m, name: string) => {
     const v = vars[name]
-    return typeof v === 'number' ? NUMBER.format(v) : v ?? ''
+    return typeof v === 'number' ? formatNumber(v) : v ?? ''
   })
 }
 
